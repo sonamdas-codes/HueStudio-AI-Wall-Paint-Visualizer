@@ -68,10 +68,10 @@ export class Auth {
         return;
       }
 
-      if (this.password.length < 6) {
-        this.errorMessage = 'Password must contain at least 6 characters.';
-        return;
-      }
+      if (!this.isLogin && this.password.length < 15) {
+  this.errorMessage = 'Password must contain at least 15 characters.';
+  return;
+} 
 
       if (this.password !== this.confirmPassword) {
         this.errorMessage = 'Passwords do not match.';
