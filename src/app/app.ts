@@ -8,6 +8,7 @@ import { pipeline, env } from '@huggingface/transformers';
 import { Auth } from './auth/auth';
 import { AuthService } from './auth.service';
 import { User, updateProfile } from 'firebase/auth';
+import { ProjectService } from './project.service';
 
 interface Shade {
   name: string;
@@ -22,6 +23,7 @@ interface Shade {
   styleUrl: './app.scss'
 })
 export class App {
+  private readonly projectService = inject(ProjectService);
   private authService = inject(AuthService);
 
 currentUser: User | null = null;
@@ -169,6 +171,7 @@ async logout(): Promise<void> {
     this.customProfilePhoto = null;
 
     this.savedProjects = [];
+    this.resetEditingProject();
 
     this.clearAllWalls();
     this.resetAI();
@@ -189,6 +192,9 @@ async logout(): Promise<void> {
   private wallModel: deeplab.SemanticSegmentation | null = null;
 
 isDetectingWalls = false;
+editingProjectId: number | null = null;
+editingCloudId: string | null = null;
+editingProjectName = '';
 
 autoWallDetected = false;
 
@@ -618,6 +624,7 @@ backToModeSelection(): void {
 useSampleRoom(): void {
   this.clearAllWalls();
   this.resetAI();
+  this.resetEditingProject();
   this.uploadedImage = 'default-room.jpg';
 }
 private getProjectStorageKey(): string {
@@ -627,22 +634,65 @@ private getProjectStorageKey(): string {
 
   return 'huestudio-projects-guest';
 }
-loadProjects(): void {
+async loadProjects(): Promise<void> {
+  const storageKey = this.getProjectStorageKey();
+  const userId = this.currentUser?.uid;
+
+  this.savedProjects = [];
+
   try {
-    const stored = localStorage.getItem(this.getProjectStorageKey());
+    // Load projects from MongoDB for logged-in users
+    if (this.currentUser && !this.isGuest) {
 
-    this.savedProjects = stored
-      ? JSON.parse(stored)
-      : [];
+      const response = await this.projectService.getProjects();
 
-  } catch {
+      if (
+        storageKey !== this.getProjectStorageKey() ||
+        userId !== this.currentUser?.uid
+      ) return;
+
+      this.savedProjects = response.projects.map((item: any) => ({
+        ...item.projectData,
+        cloudId: item._id,
+        name: item.name
+      }));
+
+      console.log('Projects loaded from MongoDB successfully!');
+
+    } else {
+      // Load local projects for guest users
+      const stored = localStorage.getItem(storageKey);
+
+      this.savedProjects = stored
+        ? JSON.parse(stored)
+        : [];
+    }
+
+  } catch (error) {
+    if (
+      storageKey !== this.getProjectStorageKey() ||
+      userId !== this.currentUser?.uid
+    ) return;
+
+    console.error('Failed to load projects:', error);
     this.savedProjects = [];
+
+  } finally {
+    this.uploadCdr.detectChanges();
   }
+}
+resetEditingProject(): void {
+  this.editingProjectId = null;
+  this.editingCloudId = null;
+  this.editingProjectName = '';
 }
 
 
 openProject(project: any): void {
   this.resetAI();
+  this.editingProjectId = project.id;
+this.editingCloudId = project.cloudId || null;
+this.editingProjectName = project.name;
 
   this.uploadedImage = project.image;
 
@@ -687,27 +737,63 @@ this.wallDetectionStatus = '';
   this.activePage = 'visualizer';
 }
 
-deleteProject(id: number): void {
+async deleteProject(id: number): Promise<void> {
   const confirmed = confirm(
     'Are you sure you want to delete this project?'
   );
 
   if (!confirmed) return;
 
-  const projects = this.savedProjects.filter(
-    project => project.id !== id
+  const project = this.savedProjects.find(
+    item => item.id === id
   );
 
+  if (!project) return;
+
+  const storageKey = this.getProjectStorageKey();
+  const userId = this.currentUser?.uid;
+
   try {
-    localStorage.setItem(
-      this.getProjectStorageKey(),
-      JSON.stringify(projects)
+    // Delete from MongoDB for logged-in users
+    if (this.currentUser && !this.isGuest) {
+      const cloudId = (project as { cloudId?: string }).cloudId;
+
+      if (!cloudId) {
+        alert('Please refresh the page and try again.');
+        return;
+      }
+
+      await this.projectService.deleteProject(cloudId);
+
+      if (
+        storageKey !== this.getProjectStorageKey() ||
+        userId !== this.currentUser?.uid
+      ) return;
+
+      console.log('Project deleted from MongoDB!');
+    }
+
+    const projects = this.savedProjects.filter(
+      item => item.id !== id
     );
 
     this.savedProjects = projects;
 
-  } catch {
-    alert('Unable to delete the project.');
+    // Update local storage
+    try {
+      localStorage.setItem(
+        storageKey,
+        JSON.stringify(projects)
+      );
+    } catch (error) {
+      console.warn('Local storage update failed:', error);
+    }
+
+    this.uploadCdr.detectChanges();
+
+  } catch (error) {
+    console.error('Delete project failed:', error);
+    alert('Unable to delete the project. Please try again.');
   }
 }
 async detectWallsAdvanced(): Promise<void> {
@@ -1100,22 +1186,41 @@ resetAI(): void {
   this.aiError = '';
   this.aiRecommendations = [];
 }
-async saveProject(): Promise<void> {
+
+async saveProject(updateExisting = false): Promise<void> {
   const storageKey = this.getProjectStorageKey();
+  const userId = this.currentUser?.uid;
+
   if (!this.uploadedImage) {
     alert('Please select a room first.');
     return;
   }
 
+  const existingProject = updateExisting
+    ? this.savedProjects.find(
+        item => item.id === this.editingProjectId
+      )
+    : undefined;
+
+  if (updateExisting && !existingProject) {
+    alert('Please open an existing project first.');
+    return;
+  }
+
   const name = prompt(
-    'Enter a name for your project:',
-    'My Room Makeover'
+    updateExisting
+      ? 'Update your project name:'
+      : 'Enter a name for your project:',
+    this.editingProjectName || 'My Room Makeover'
   );
 
   if (!name || !name.trim()) return;
 
   const project = {
-    id: Date.now(),
+    id: existingProject?.id ?? Date.now(),
+    cloudId: updateExisting
+      ? this.editingCloudId || ''
+      : '',
     name: name.trim(),
     image: this.uploadedImage,
     thumbnail: await this.createProjectThumbnail(),
@@ -1123,37 +1228,88 @@ async saveProject(): Promise<void> {
     wallPoints: JSON.parse(JSON.stringify(this.wallPoints)),
     wallSelected: this.wallSelected,
     autoWallDetected: this.autoWallDetected,
-autoWallMask: this.autoWallMask,
-brushPoints: this.brushPoints.map(point => ({ ...point })),
-erasedPoints: this.erasedPoints.map(point => ({ ...point })),
+    autoWallMask: this.autoWallMask,
+    brushPoints: this.brushPoints.map(point => ({ ...point })),
+    erasedPoints: this.erasedPoints.map(point => ({ ...point })),
     color: this.selectedColor,
     colorName: this.selectedName,
     opacity: this.opacity,
     finish: this.selectedFinish,
-    createdAt: new Date().toISOString()
+    createdAt: existingProject?.createdAt
+      ?? new Date().toISOString()
   };
-  if (
-  storageKey !== this.getProjectStorageKey() ||
-  (!this.currentUser && !this.isGuest)
-) {
-  return;
-}
 
-  const projects = [...this.savedProjects, project];
+  if (
+    storageKey !== this.getProjectStorageKey() ||
+    userId !== this.currentUser?.uid ||
+    (!this.currentUser && !this.isGuest)
+  ) return;
 
   try {
-    localStorage.setItem(
-  storageKey,
-  JSON.stringify(projects)
-);
+    if (this.currentUser && !this.isGuest) {
+
+      if (updateExisting) {
+
+        if (!project.cloudId) {
+          alert('Please reopen the project and try again.');
+          return;
+        }
+
+        await this.projectService.updateProject(
+          project.cloudId,
+          project.name,
+          project
+        );
+
+      } else {
+
+        const response = await this.projectService.saveProject(
+          project.name,
+          project
+        );
+
+        project.cloudId = response.project._id;
+      }
+    }
+
+    if (
+      storageKey !== this.getProjectStorageKey() ||
+      userId !== this.currentUser?.uid
+    ) return;
+
+    const projects = updateExisting
+      ? this.savedProjects.map(item =>
+          item.id === project.id ? project : item
+        )
+      : [...this.savedProjects, project];
+
+    if (this.isGuest) {
+      localStorage.setItem(
+        storageKey,
+        JSON.stringify(projects)
+      );
+    }
+
     this.savedProjects = projects;
 
-    alert('Project saved successfully!');
+    this.editingProjectId = project.id;
+    this.editingCloudId = project.cloudId || null;
+    this.editingProjectName = project.name;
 
-  } catch {
-    alert('Unable to save project. Browser storage may be full.');
+    this.uploadCdr.detectChanges();
+
+    alert(
+      updateExisting
+        ? 'Project updated successfully!'
+        : 'Project saved successfully!'
+    );
+
+  } catch (error) {
+    console.error('Project save failed:', error);
+    alert('Unable to save project. Please try again.');
   }
 }
+
 private async createProjectThumbnail(): Promise<string> {
   const preview = document.querySelector('.image-editor');
   const image = preview?.querySelector('img');
@@ -1506,6 +1662,7 @@ onImageSelected(event: Event): void {
  reader.onload = () => {
   this.clearAllWalls();
   this.resetAI();
+  this.resetEditingProject();
   this.paintHistory = [];
 this.paintRedoHistory = [];
 this.brushPoints = [];

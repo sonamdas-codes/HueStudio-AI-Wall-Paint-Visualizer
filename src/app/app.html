@@ -490,9 +490,16 @@
 </button>
 <button *ngIf="wallSelected || paintedWalls.length > 0 || autoWallDetected"
   type="button"
-  (click)="saveProject()"
+  (click)="saveProject(editingProjectId !== null)"
   [disabled]="!wallSelected && paintedWalls.length === 0 && !autoWallDetected">
-  ♡ Save Project
+  ♡ {{ editingProjectId !== null ? 'Update Project' : 'Save Project' }}
+</button>
+<button
+  *ngIf="editingProjectId !== null"
+  type="button"
+  (click)="saveProject(false)"
+  [disabled]="!wallSelected && paintedWalls.length === 0 && !autoWallDetected">
+  ♡ Save as New
 </button>
 
 </div>
