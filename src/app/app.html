@@ -435,15 +435,23 @@
 
 </div>
 
- <button *ngIf="paintingMode === 'manual' || (paintingMode === 'ai' && autoWallDetected)" (click)="undoPoint()"
-    [disabled]="selectionMode ? wallPoints.length === 0 : paintHistory.length === 0">
-    ↶ Undo
-  </button>
+ <button
+  *ngIf="paintingMode !== 'none' || wallSelected ||
+         autoWallDetected || paintedWalls.length > 0"
+  (click)="undoPoint()"
+  [disabled]="selectionMode ?
+    wallPoints.length === 0 : paintHistory.length === 0">
+  ↶ Undo
+</button>
 
-  <button *ngIf="paintingMode === 'manual' || (paintingMode === 'ai' && autoWallDetected)" (click)="redoPoint()"
-    [disabled]="selectionMode ? redoPoints.length === 0 : paintRedoHistory.length === 0">
-    ↷ Redo
-  </button>
+<button
+  *ngIf="paintingMode !== 'none' || wallSelected ||
+         autoWallDetected || paintedWalls.length > 0"
+  (click)="redoPoint()"
+  [disabled]="selectionMode ?
+    redoPoints.length === 0 : paintRedoHistory.length === 0">
+  ↷ Redo
+</button>
 
   <button *ngIf="paintingMode === 'manual'" (click)="finishSelection()"
     [disabled]="!selectionMode">
@@ -490,9 +498,16 @@
 </button>
 <button *ngIf="wallSelected || paintedWalls.length > 0 || autoWallDetected"
   type="button"
-  (click)="saveProject()"
+  (click)="saveProject(editingProjectId !== null)"
   [disabled]="!wallSelected && paintedWalls.length === 0 && !autoWallDetected">
-  ♡ Save Project
+  ♡ {{ editingProjectId !== null ? 'Update Project' : 'Save Project' }}
+</button>
+<button
+  *ngIf="editingProjectId !== null"
+  type="button"
+  (click)="saveProject(false)"
+  [disabled]="!wallSelected && paintedWalls.length === 0 && !autoWallDetected">
+  ♡ Save as New
 </button>
 
 </div>
@@ -532,7 +547,7 @@
   <input
     type="color"
     [value]="selectedColor"
-    (input)="selectCustomColor($event)"
+    (change)="selectCustomColor($event)"
     title="Choose custom colour"
     aria-label="Choose custom colour"
   />
@@ -618,7 +633,15 @@
           <span>Paint intensity</span>
           <strong>{{ opacity }}%</strong>
         </label>
-        <input type="range" min="30" max="100" [(ngModel)]="opacity">
+        <input
+  type="range"
+  min="30"
+  max="100"
+  [(ngModel)]="opacity"
+  (pointerdown)="savePaintHistory()"
+  (keydown)="saveOpacityKeyboardHistory($event)"
+  aria-label="Paint intensity"
+/>
 
         <button class="apply-btn" (click)="applied = true">
           Apply this shade <span>→</span>

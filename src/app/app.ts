@@ -8,6 +8,7 @@ import { pipeline, env } from '@huggingface/transformers';
 import { Auth } from './auth/auth';
 import { AuthService } from './auth.service';
 import { User, updateProfile } from 'firebase/auth';
+import { ProjectService } from './project.service';
 
 interface Shade {
   name: string;
@@ -22,6 +23,7 @@ interface Shade {
   styleUrl: './app.scss'
 })
 export class App {
+  private readonly projectService = inject(ProjectService);
   private authService = inject(AuthService);
 
 currentUser: User | null = null;
@@ -60,7 +62,7 @@ this.uploadCdr.detectChanges();
   });
 }
 uploadProfilePhoto(event: Event): void {
- 
+
   const input = event.target as HTMLInputElement;
   const file = input.files?.[0];
 
@@ -169,6 +171,7 @@ async logout(): Promise<void> {
     this.customProfilePhoto = null;
 
     this.savedProjects = [];
+    this.resetEditingProject();
 
     this.clearAllWalls();
     this.resetAI();
@@ -189,6 +192,9 @@ async logout(): Promise<void> {
   private wallModel: deeplab.SemanticSegmentation | null = null;
 
 isDetectingWalls = false;
+editingProjectId: number | null = null;
+editingCloudId: string | null = null;
+editingProjectName = '';
 
 autoWallDetected = false;
 
@@ -220,11 +226,21 @@ brushPoints:
 }[] = [];paintHistory: {
   brush: { x: number; y: number; size: number }[];
   erased: { x: number; y: number; size: number }[];
+  color: string;
+  colorName: string;
+  opacity: number;
+  finish: string;
+  applied: boolean;
 }[] = [];
 
 paintRedoHistory: {
   brush: { x: number; y: number; size: number }[];
   erased: { x: number; y: number; size: number }[];
+  color: string;
+  colorName: string;
+  opacity: number;
+  finish: string;
+  applied: boolean;
 }[] = [];
   private readonly uploadCdr = inject(ChangeDetectorRef);
   activePage: string = 'visualizer';
@@ -258,15 +274,38 @@ aiRecommendations: {
 finishes = ['Matte', 'Satin', 'Glossy'];
 
 selectFinish(finish: string): void {
+  if (this.selectedFinish === finish) return;
+
+  this.savePaintHistory();
   this.selectedFinish = finish;
+}
+saveOpacityKeyboardHistory(event: KeyboardEvent): void {
+  const keys = [
+    'ArrowLeft',
+    'ArrowRight',
+    'ArrowUp',
+    'ArrowDown',
+    'Home',
+    'End',
+    'PageUp',
+    'PageDown'
+  ];
+
+  if (keys.includes(event.key) && !event.repeat) {
+    this.savePaintHistory();
+  }
 }
   activeCollection = 'All Shades';
   applied = false;
   uploadedImage: string | null = 'default-room.jpg';
   selectionMode = false;
   paintingMode: 'none' | 'manual' | 'ai' = 'none';
-  selectCustomColor(event: Event): void {
+ selectCustomColor(event: Event): void {
   const input = event.target as HTMLInputElement;
+
+  if (this.selectedColor === input.value) return;
+
+  this.savePaintHistory();
 
   this.selectedColor = input.value;
   this.selectedName = 'Custom Colour';
@@ -309,14 +348,35 @@ getSavedPolygonPoints(
     .map(point => `${point.x},${point.y}`)
     .join(' ');
 }
-savePaintHistory(): void {
-  this.paintHistory.push({
-    brush: this.brushPoints.map(point => ({ ...point })),
-    erased: this.erasedPoints.map(point => ({ ...point }))
-  });
 
+getPaintState() {
+  return {
+    brush: this.brushPoints.map(point => ({ ...point })),
+    erased: this.erasedPoints.map(point => ({ ...point })),
+    color: this.selectedColor,
+    colorName: this.selectedName,
+    opacity: this.opacity,
+    finish: this.selectedFinish,
+    applied: this.applied
+  };
+}
+
+restorePaintState(state: ReturnType<App['getPaintState']>): void {
+  this.brushPoints = state.brush.map(point => ({ ...point }));
+  this.erasedPoints = state.erased.map(point => ({ ...point }));
+  this.selectedColor = state.color;
+  this.selectedName = state.colorName;
+  this.opacity = state.opacity;
+  this.selectedFinish = state.finish;
+  this.applied = state.applied;
+  this.showOriginal = false;
+}
+
+savePaintHistory(): void {
+  this.paintHistory.push(this.getPaintState());
   this.paintRedoHistory = [];
 }
+
 undoPoint(): void {
   if (this.selectionMode) {
     const point = this.wallPoints.pop();
@@ -324,6 +384,7 @@ undoPoint(): void {
     if (point) {
       this.redoPoints.push(point);
     }
+
     return;
   }
 
@@ -331,14 +392,8 @@ undoPoint(): void {
 
   if (!previous) return;
 
-  this.paintRedoHistory.push({
-    brush: this.brushPoints.map(point => ({ ...point })),
-    erased: this.erasedPoints.map(point => ({ ...point }))
-  });
-
-  this.brushPoints = previous.brush;
-  this.erasedPoints = previous.erased;
-  this.showOriginal = false;
+  this.paintRedoHistory.push(this.getPaintState());
+  this.restorePaintState(previous);
 }
 
 redoPoint(): void {
@@ -348,6 +403,7 @@ redoPoint(): void {
     if (point) {
       this.wallPoints.push(point);
     }
+
     return;
   }
 
@@ -355,14 +411,8 @@ redoPoint(): void {
 
   if (!next) return;
 
-  this.paintHistory.push({
-    brush: this.brushPoints.map(point => ({ ...point })),
-    erased: this.erasedPoints.map(point => ({ ...point }))
-  });
-
-  this.brushPoints = next.brush;
-  this.erasedPoints = next.erased;
-  this.showOriginal = false;
+  this.paintHistory.push(this.getPaintState());
+  this.restorePaintState(next);
 }
 
 wallSelected = false;
@@ -618,6 +668,7 @@ backToModeSelection(): void {
 useSampleRoom(): void {
   this.clearAllWalls();
   this.resetAI();
+  this.resetEditingProject();
   this.uploadedImage = 'default-room.jpg';
 }
 private getProjectStorageKey(): string {
@@ -627,22 +678,65 @@ private getProjectStorageKey(): string {
 
   return 'huestudio-projects-guest';
 }
-loadProjects(): void {
+async loadProjects(): Promise<void> {
+  const storageKey = this.getProjectStorageKey();
+  const userId = this.currentUser?.uid;
+
+  this.savedProjects = [];
+
   try {
-    const stored = localStorage.getItem(this.getProjectStorageKey());
+    // Load projects from MongoDB for logged-in users
+    if (this.currentUser && !this.isGuest) {
 
-    this.savedProjects = stored
-      ? JSON.parse(stored)
-      : [];
+      const response = await this.projectService.getProjects();
 
-  } catch {
+      if (
+        storageKey !== this.getProjectStorageKey() ||
+        userId !== this.currentUser?.uid
+      ) return;
+
+      this.savedProjects = response.projects.map((item: any) => ({
+        ...item.projectData,
+        cloudId: item._id,
+        name: item.name
+      }));
+
+      console.log('Projects loaded from MongoDB successfully!');
+
+    } else {
+      // Load local projects for guest users
+      const stored = localStorage.getItem(storageKey);
+
+      this.savedProjects = stored
+        ? JSON.parse(stored)
+        : [];
+    }
+
+  } catch (error) {
+    if (
+      storageKey !== this.getProjectStorageKey() ||
+      userId !== this.currentUser?.uid
+    ) return;
+
+    console.error('Failed to load projects:', error);
     this.savedProjects = [];
+
+  } finally {
+    this.uploadCdr.detectChanges();
   }
+}
+resetEditingProject(): void {
+  this.editingProjectId = null;
+  this.editingCloudId = null;
+  this.editingProjectName = '';
 }
 
 
 openProject(project: any): void {
   this.resetAI();
+  this.editingProjectId = project.id;
+this.editingCloudId = project.cloudId || null;
+this.editingProjectName = project.name;
 
   this.uploadedImage = project.image;
 
@@ -657,6 +751,12 @@ openProject(project: any): void {
   this.wallSelected = project.wallSelected || false;
   this.autoWallDetected = project.autoWallDetected || false;
 this.autoWallMask = project.autoWallMask || null;
+this.paintingMode = this.autoWallDetected
+  ? 'ai'
+  : (this.wallSelected || this.paintedWalls.length > 0 ||
+     this.wallPoints.length > 0)
+    ? 'manual'
+    : 'none';
 
 this.brushPoints = JSON.parse(
   JSON.stringify(project.brushPoints || [])
@@ -687,27 +787,63 @@ this.wallDetectionStatus = '';
   this.activePage = 'visualizer';
 }
 
-deleteProject(id: number): void {
+async deleteProject(id: number): Promise<void> {
   const confirmed = confirm(
     'Are you sure you want to delete this project?'
   );
 
   if (!confirmed) return;
 
-  const projects = this.savedProjects.filter(
-    project => project.id !== id
+  const project = this.savedProjects.find(
+    item => item.id === id
   );
 
+  if (!project) return;
+
+  const storageKey = this.getProjectStorageKey();
+  const userId = this.currentUser?.uid;
+
   try {
-    localStorage.setItem(
-      this.getProjectStorageKey(),
-      JSON.stringify(projects)
+    // Delete from MongoDB for logged-in users
+    if (this.currentUser && !this.isGuest) {
+      const cloudId = (project as { cloudId?: string }).cloudId;
+
+      if (!cloudId) {
+        alert('Please refresh the page and try again.');
+        return;
+      }
+
+      await this.projectService.deleteProject(cloudId);
+
+      if (
+        storageKey !== this.getProjectStorageKey() ||
+        userId !== this.currentUser?.uid
+      ) return;
+
+      console.log('Project deleted from MongoDB!');
+    }
+
+    const projects = this.savedProjects.filter(
+      item => item.id !== id
     );
 
     this.savedProjects = projects;
 
-  } catch {
-    alert('Unable to delete the project.');
+    // Update local storage
+    try {
+      localStorage.setItem(
+        storageKey,
+        JSON.stringify(projects)
+      );
+    } catch (error) {
+      console.warn('Local storage update failed:', error);
+    }
+
+    this.uploadCdr.detectChanges();
+
+  } catch (error) {
+    console.error('Delete project failed:', error);
+    alert('Unable to delete the project. Please try again.');
   }
 }
 async detectWallsAdvanced(): Promise<void> {
@@ -1100,22 +1236,41 @@ resetAI(): void {
   this.aiError = '';
   this.aiRecommendations = [];
 }
-async saveProject(): Promise<void> {
+
+async saveProject(updateExisting = false): Promise<void> {
   const storageKey = this.getProjectStorageKey();
+  const userId = this.currentUser?.uid;
+
   if (!this.uploadedImage) {
     alert('Please select a room first.');
     return;
   }
 
+  const existingProject = updateExisting
+    ? this.savedProjects.find(
+        item => item.id === this.editingProjectId
+      )
+    : undefined;
+
+  if (updateExisting && !existingProject) {
+    alert('Please open an existing project first.');
+    return;
+  }
+
   const name = prompt(
-    'Enter a name for your project:',
-    'My Room Makeover'
+    updateExisting
+      ? 'Update your project name:'
+      : 'Enter a name for your project:',
+    this.editingProjectName || 'My Room Makeover'
   );
 
   if (!name || !name.trim()) return;
 
   const project = {
-    id: Date.now(),
+    id: existingProject?.id ?? Date.now(),
+    cloudId: updateExisting
+      ? this.editingCloudId || ''
+      : '',
     name: name.trim(),
     image: this.uploadedImage,
     thumbnail: await this.createProjectThumbnail(),
@@ -1123,37 +1278,88 @@ async saveProject(): Promise<void> {
     wallPoints: JSON.parse(JSON.stringify(this.wallPoints)),
     wallSelected: this.wallSelected,
     autoWallDetected: this.autoWallDetected,
-autoWallMask: this.autoWallMask,
-brushPoints: this.brushPoints.map(point => ({ ...point })),
-erasedPoints: this.erasedPoints.map(point => ({ ...point })),
+    autoWallMask: this.autoWallMask,
+    brushPoints: this.brushPoints.map(point => ({ ...point })),
+    erasedPoints: this.erasedPoints.map(point => ({ ...point })),
     color: this.selectedColor,
     colorName: this.selectedName,
     opacity: this.opacity,
     finish: this.selectedFinish,
-    createdAt: new Date().toISOString()
+    createdAt: existingProject?.createdAt
+      ?? new Date().toISOString()
   };
-  if (
-  storageKey !== this.getProjectStorageKey() ||
-  (!this.currentUser && !this.isGuest)
-) {
-  return;
-}
 
-  const projects = [...this.savedProjects, project];
+  if (
+    storageKey !== this.getProjectStorageKey() ||
+    userId !== this.currentUser?.uid ||
+    (!this.currentUser && !this.isGuest)
+  ) return;
 
   try {
-    localStorage.setItem(
-  storageKey,
-  JSON.stringify(projects)
-);
+    if (this.currentUser && !this.isGuest) {
+
+      if (updateExisting) {
+
+        if (!project.cloudId) {
+          alert('Please reopen the project and try again.');
+          return;
+        }
+
+        await this.projectService.updateProject(
+          project.cloudId,
+          project.name,
+          project
+        );
+
+      } else {
+
+        const response = await this.projectService.saveProject(
+          project.name,
+          project
+        );
+
+        project.cloudId = response.project._id;
+      }
+    }
+
+    if (
+      storageKey !== this.getProjectStorageKey() ||
+      userId !== this.currentUser?.uid
+    ) return;
+
+    const projects = updateExisting
+      ? this.savedProjects.map(item =>
+          item.id === project.id ? project : item
+        )
+      : [...this.savedProjects, project];
+
+    if (this.isGuest) {
+      localStorage.setItem(
+        storageKey,
+        JSON.stringify(projects)
+      );
+    }
+
     this.savedProjects = projects;
 
-    alert('Project saved successfully!');
+    this.editingProjectId = project.id;
+    this.editingCloudId = project.cloudId || null;
+    this.editingProjectName = project.name;
 
-  } catch {
-    alert('Unable to save project. Browser storage may be full.');
+    this.uploadCdr.detectChanges();
+
+    alert(
+      updateExisting
+        ? 'Project updated successfully!'
+        : 'Project saved successfully!'
+    );
+
+  } catch (error) {
+    console.error('Project save failed:', error);
+    alert('Unable to save project. Please try again.');
   }
 }
+
 private async createProjectThumbnail(): Promise<string> {
   const preview = document.querySelector('.image-editor');
   const image = preview?.querySelector('img');
@@ -1506,6 +1712,7 @@ onImageSelected(event: Event): void {
  reader.onload = () => {
   this.clearAllWalls();
   this.resetAI();
+  this.resetEditingProject();
   this.paintHistory = [];
 this.paintRedoHistory = [];
 this.brushPoints = [];
@@ -1517,7 +1724,7 @@ this.erasedPoints = [];
 }
 
   shades: Shade[] = [
-   
+
     { name: 'Soft Sand', hex: '#D9C8B5' },
     { name: 'Warm Ivory', hex: '#F1E6D2' },
     { name: 'Sage Green', hex: '#A8B5A0' },
@@ -1574,10 +1781,17 @@ this.erasedPoints = [];
   ];
 
   selectShade(shade: Shade): void {
-    this.selectedColor = shade.hex;
-    this.selectedName = shade.name;
-    this.applied = false;
-  }
+  if (
+    this.selectedColor === shade.hex &&
+    this.selectedName === shade.name
+  ) return;
+
+  this.savePaintHistory();
+
+  this.selectedColor = shade.hex;
+  this.selectedName = shade.name;
+  this.applied = false;
+}
 
   resetColor(): void {
     this.selectedColor = '#D9C8B5';
