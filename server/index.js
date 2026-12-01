@@ -1,6 +1,7 @@
 const express = require('express');
 const mongoose = require('mongoose');
 const cors = require('cors');
+const rateLimit = require('express-rate-limit');
 require('dotenv').config();
 const { initializeApp, cert } = require('firebase-admin/app');
 const path = require('path');
@@ -35,6 +36,23 @@ app.use(cors({
   methods: ['GET', 'POST', 'PUT', 'DELETE'],
   allowedHeaders: ['Content-Type', 'Authorization']
 }));
+// Trust Render's reverse proxy
+if (process.env.RENDER === 'true') {
+    app.set('trust proxy', 1);
+}
+
+// API rate limiting
+const apiLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 100,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: {
+        message: 'Too many requests. Please try again later.'
+    }
+});
+
+app.use(apiLimiter);
 
 app.use(express.json({ limit: '20mb' }));
 
