@@ -8,7 +8,7 @@ import { getAuth } from 'firebase/auth';
 export class ProjectService {
 
   private readonly apiUrl =
-    'http://localhost:5001/api/projects';
+  'https://huestudio-ai-wall-paint-visualizer.onrender.com/api/projects';
 
   private async getHeaders(): Promise<HeadersInit> {
     const user = getAuth().currentUser;

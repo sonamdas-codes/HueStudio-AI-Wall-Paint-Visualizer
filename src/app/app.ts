@@ -62,7 +62,7 @@ this.uploadCdr.detectChanges();
   });
 }
 uploadProfilePhoto(event: Event): void {
- 
+
   const input = event.target as HTMLInputElement;
   const file = input.files?.[0];
 
@@ -226,11 +226,21 @@ brushPoints:
 }[] = [];paintHistory: {
   brush: { x: number; y: number; size: number }[];
   erased: { x: number; y: number; size: number }[];
+  color: string;
+  colorName: string;
+  opacity: number;
+  finish: string;
+  applied: boolean;
 }[] = [];
 
 paintRedoHistory: {
   brush: { x: number; y: number; size: number }[];
   erased: { x: number; y: number; size: number }[];
+  color: string;
+  colorName: string;
+  opacity: number;
+  finish: string;
+  applied: boolean;
 }[] = [];
   private readonly uploadCdr = inject(ChangeDetectorRef);
   activePage: string = 'visualizer';
@@ -264,15 +274,38 @@ aiRecommendations: {
 finishes = ['Matte', 'Satin', 'Glossy'];
 
 selectFinish(finish: string): void {
+  if (this.selectedFinish === finish) return;
+
+  this.savePaintHistory();
   this.selectedFinish = finish;
+}
+saveOpacityKeyboardHistory(event: KeyboardEvent): void {
+  const keys = [
+    'ArrowLeft',
+    'ArrowRight',
+    'ArrowUp',
+    'ArrowDown',
+    'Home',
+    'End',
+    'PageUp',
+    'PageDown'
+  ];
+
+  if (keys.includes(event.key) && !event.repeat) {
+    this.savePaintHistory();
+  }
 }
   activeCollection = 'All Shades';
   applied = false;
   uploadedImage: string | null = 'default-room.jpg';
   selectionMode = false;
   paintingMode: 'none' | 'manual' | 'ai' = 'none';
-  selectCustomColor(event: Event): void {
+ selectCustomColor(event: Event): void {
   const input = event.target as HTMLInputElement;
+
+  if (this.selectedColor === input.value) return;
+
+  this.savePaintHistory();
 
   this.selectedColor = input.value;
   this.selectedName = 'Custom Colour';
@@ -315,14 +348,35 @@ getSavedPolygonPoints(
     .map(point => `${point.x},${point.y}`)
     .join(' ');
 }
-savePaintHistory(): void {
-  this.paintHistory.push({
-    brush: this.brushPoints.map(point => ({ ...point })),
-    erased: this.erasedPoints.map(point => ({ ...point }))
-  });
 
+getPaintState() {
+  return {
+    brush: this.brushPoints.map(point => ({ ...point })),
+    erased: this.erasedPoints.map(point => ({ ...point })),
+    color: this.selectedColor,
+    colorName: this.selectedName,
+    opacity: this.opacity,
+    finish: this.selectedFinish,
+    applied: this.applied
+  };
+}
+
+restorePaintState(state: ReturnType<App['getPaintState']>): void {
+  this.brushPoints = state.brush.map(point => ({ ...point }));
+  this.erasedPoints = state.erased.map(point => ({ ...point }));
+  this.selectedColor = state.color;
+  this.selectedName = state.colorName;
+  this.opacity = state.opacity;
+  this.selectedFinish = state.finish;
+  this.applied = state.applied;
+  this.showOriginal = false;
+}
+
+savePaintHistory(): void {
+  this.paintHistory.push(this.getPaintState());
   this.paintRedoHistory = [];
 }
+
 undoPoint(): void {
   if (this.selectionMode) {
     const point = this.wallPoints.pop();
@@ -330,6 +384,7 @@ undoPoint(): void {
     if (point) {
       this.redoPoints.push(point);
     }
+
     return;
   }
 
@@ -337,14 +392,8 @@ undoPoint(): void {
 
   if (!previous) return;
 
-  this.paintRedoHistory.push({
-    brush: this.brushPoints.map(point => ({ ...point })),
-    erased: this.erasedPoints.map(point => ({ ...point }))
-  });
-
-  this.brushPoints = previous.brush;
-  this.erasedPoints = previous.erased;
-  this.showOriginal = false;
+  this.paintRedoHistory.push(this.getPaintState());
+  this.restorePaintState(previous);
 }
 
 redoPoint(): void {
@@ -354,6 +403,7 @@ redoPoint(): void {
     if (point) {
       this.wallPoints.push(point);
     }
+
     return;
   }
 
@@ -361,14 +411,8 @@ redoPoint(): void {
 
   if (!next) return;
 
-  this.paintHistory.push({
-    brush: this.brushPoints.map(point => ({ ...point })),
-    erased: this.erasedPoints.map(point => ({ ...point }))
-  });
-
-  this.brushPoints = next.brush;
-  this.erasedPoints = next.erased;
-  this.showOriginal = false;
+  this.paintHistory.push(this.getPaintState());
+  this.restorePaintState(next);
 }
 
 wallSelected = false;
@@ -707,6 +751,12 @@ this.editingProjectName = project.name;
   this.wallSelected = project.wallSelected || false;
   this.autoWallDetected = project.autoWallDetected || false;
 this.autoWallMask = project.autoWallMask || null;
+this.paintingMode = this.autoWallDetected
+  ? 'ai'
+  : (this.wallSelected || this.paintedWalls.length > 0 ||
+     this.wallPoints.length > 0)
+    ? 'manual'
+    : 'none';
 
 this.brushPoints = JSON.parse(
   JSON.stringify(project.brushPoints || [])
@@ -1674,7 +1724,7 @@ this.erasedPoints = [];
 }
 
   shades: Shade[] = [
-   
+
     { name: 'Soft Sand', hex: '#D9C8B5' },
     { name: 'Warm Ivory', hex: '#F1E6D2' },
     { name: 'Sage Green', hex: '#A8B5A0' },
@@ -1731,10 +1781,17 @@ this.erasedPoints = [];
   ];
 
   selectShade(shade: Shade): void {
-    this.selectedColor = shade.hex;
-    this.selectedName = shade.name;
-    this.applied = false;
-  }
+  if (
+    this.selectedColor === shade.hex &&
+    this.selectedName === shade.name
+  ) return;
+
+  this.savePaintHistory();
+
+  this.selectedColor = shade.hex;
+  this.selectedName = shade.name;
+  this.applied = false;
+}
 
   resetColor(): void {
     this.selectedColor = '#D9C8B5';
